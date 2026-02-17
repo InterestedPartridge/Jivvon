@@ -1,0 +1,23 @@
+<svg viewBox="0 0 280 64" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <style>
+      @import url('https://fonts.googleapis.com/css2?family=Inter:wght@500;700&amp;display=swap');
+    </style>
+  </defs>
+  
+  <!-- Droplet with Medical Cross -->
+  <g transform="translate(0, 0)">
+    <path
+      d="M32,3.2 C32,3.2 54.4,16 54.4,38.4 C54.4,54.4 44.8,60.8 32,60.8 C32,60.8 32,32 32,3.2 C19.2,22.4 9.6,38.4 9.6,48 C9.6,54.4 16,60.8 32,60.8"
+      fill="#1133a2"
+    />
+    <rect fill="white" height="10.24" rx="0.64" width="3.2" x="30.4" y="30.08" />
+    <rect fill="white" height="3.2" rx="0.64" width="10.24" x="26.88" y="33.6" />
+  </g>
+  
+  <!-- JIVVON Text -->
+  <text x="72" y="38" font-family="Inter, sans-serif" font-size="32" font-weight="700" fill="#1133a2" letter-spacing="-0.5">JIVVON</text>
+  
+  <!-- Precision for Life Slogan - positioned to align E with N -->
+  <text x="72" y="54" font-family="Inter, sans-serif" font-size="8" font-weight="500" fill="#1133a2" letter-spacing="1.6">PRECISION FOR LIFE</text>
+</svg>

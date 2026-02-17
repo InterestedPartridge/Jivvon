@@ -1,0 +1,937 @@
+import { useState, useEffect, useRef, useCallback } from 'react';
+import { useTheme } from '../context/ThemeContext';
+import { useAuth } from '../context/AuthContext';
+import { useToast } from '../context/ToastContext';
+import useUrlState from '../hooks/useUrlState';
+import { 
+  labReportsAPI, 
+  prescriptionsAPI, 
+  vaccinationsAPI, 
+  insuranceCardsAPI, 
+  dischargeSummariesAPI, 
+  otherDocumentsAPI 
+} from '../services/api';
+import { ConfirmModal } from '../components/common/FilterBar';
+import { 
+  FileText, 
+  Upload, 
+  Download, 
+  Trash2, 
+  X, 
+  Eye,
+  Search,
+  Share2,
+  ChevronDown,
+} from 'lucide-react';
+import { format } from 'date-fns';
+
+/* ───────── Material Symbol helper ───────── */
+const MIcon = ({ name, className = '', style, filled = false }) => (
+  <span className={`material-symbols-outlined ${filled ? 'filled-icon' : ''} ${className}`} style={style}>{name}</span>
+);
+
+/* ───────── Category config ───────── */
+const CATEGORIES = [
+  { id: 'ALL',               label: 'All Documents',         icon: 'folder',           color: '#0B39A8' },
+  { id: 'PRESCRIPTION',      label: 'Prescriptions',         icon: 'prescriptions',    color: '#059669' },
+  { id: 'LAB_REPORT',        label: 'Lab Reports',           icon: 'science',          color: '#DC2626' },
+  { id: 'DISCHARGE_SUMMARY', label: 'Discharge Summaries',   icon: 'description',      color: '#7C3AED' },
+  { id: 'VACCINATION',       label: 'Vaccination Records',   icon: 'vaccinations',     color: '#D97706' },
+  { id: 'INSURANCE',         label: 'Insurance',             icon: 'shield',           color: '#0891B2' },
+  { id: 'OTHER',             label: 'Other',                 icon: 'folder_open',      color: '#64748B' },
+];
+
+const SORT_OPTIONS = [
+  { value: 'date-desc', label: 'Date (Newest)' },
+  { value: 'date-asc',  label: 'Date (Oldest)' },
+  { value: 'name-asc',  label: 'Name (A–Z)' },
+  { value: 'name-desc', label: 'Name (Z–A)' },
+];
+
+const LAB_CATEGORIES = [
+  { value: 'BLOOD_TEST', label: 'Blood Test' },
+  { value: 'URINE_TEST', label: 'Urine Test' },
+  { value: 'IMAGING', label: 'Imaging' },
+  { value: 'BIOPSY', label: 'Biopsy' },
+  { value: 'OTHER', label: 'Other' },
+];
+
+/* ───────── Helpers ───────── */
+const getCatMeta = (type) => CATEGORIES.find(c => c.id === type) || CATEGORIES[CATEGORIES.length - 1];
+
+const fmtDate = (dateStr) => {
+  if (!dateStr) return 'N/A';
+  try { return format(new Date(dateStr), 'MMM d, yyyy'); } catch { return dateStr; }
+};
+
+const initials = (name) => {
+  if (!name) return '?';
+  return name.split(' ').map(w => w[0]).join('').toUpperCase().slice(0, 2);
+};
+
+const getFileTypeDescription = (mimeType) => {
+  if (!mimeType) return 'Document';
+  const map = {
+    'application/pdf': 'PDF Document', 'image/jpeg': 'JPEG Image', 'image/jpg': 'JPEG Image',
+    'image/png': 'PNG Image', 'image/gif': 'GIF Image', 'image/webp': 'WebP Image',
+    'application/msword': 'Word Document',
+    'application/vnd.openxmlformats-officedocument.wordprocessingml.document': 'Word Document',
+    'text/plain': 'Text File', 'text/csv': 'CSV File',
+  };
+  return map[mimeType] || mimeType.split('/')[1]?.toUpperCase() || 'Document';
+};
+
+/* =================================================================== */
+/*  MAIN COMPONENT                                                      */
+/* =================================================================== */
+export default function Documents() {
+  const { theme } = useTheme();
+  const { patient } = useAuth();
+  const toast = useToast();
+
+  /* ── State ── */
+  const [documents, setDocuments] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [activeCategory, setActiveCategory] = useUrlState('cat', 'ALL');
+  const [sortBy, setSortBy] = useUrlState('sort', 'date-desc');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [dateFrom, setDateFrom] = useState('');
+  const [dateTo, setDateTo] = useState('');
+
+  const [showUploadModal, setShowUploadModal] = useState(false);
+  const [uploadFile, setUploadFile] = useState(null);
+  const [isDragging, setIsDragging] = useState(false);
+  const [preSelectCategory, setPreSelectCategory] = useState(null);
+  const [deleteModal, setDeleteModal] = useState({ open: false, doc: null });
+
+  // Selected doc + preview
+  const [selectedDoc, setSelectedDoc] = useState(null);
+  const [selectedDocUrl, setSelectedDocUrl] = useState(null);
+  const [selectedDocMime, setSelectedDocMime] = useState(null);
+  const [loadingPreview, setLoadingPreview] = useState(false);
+
+  const dropZoneRef = useRef(null);
+
+  // Clean up preview URL
+  useEffect(() => () => { if (selectedDocUrl) window.URL.revokeObjectURL(selectedDocUrl); }, [selectedDocUrl]);
+
+  /* ═══════════════════════  DATA FETCHING  ═══════════════════════ */
+  useEffect(() => { loadDocuments(); }, []);
+
+  const loadDocuments = async () => {
+    try {
+      setLoading(true);
+      const token = localStorage.getItem('token');
+      if (!token) { setDocuments([]); setLoading(false); return; }
+
+      let allDocs = [];
+      let hasError = false;
+
+      const tryFetch = async (fn) => { try { return await fn(); } catch (e) { console.error(e); hasError = true; return null; } };
+
+      // Prescriptions
+      const prescRes = await tryFetch(() => prescriptionsAPI.list());
+      if (prescRes?.data) allDocs.push(...prescRes.data.map(p => ({
+        id: `prescription-${p.id}`, originalId: p.id, type: 'PRESCRIPTION',
+        name: p.prescriptionName || p.fileName || 'Prescription',
+        date: p.visitDate, doctorName: p.doctorName, clinicName: p.clinicName, source: 'prescription',
+      })));
+
+      // Lab reports
+      const labRes = await tryFetch(() => labReportsAPI.list());
+      if (labRes?.data) allDocs.push(...labRes.data.map(r => ({
+        id: `labreport-${r.id}`, originalId: r.id, type: 'LAB_REPORT',
+        name: r.reportName, date: r.testDate, doctorName: r.doctorName,
+        labName: r.labName, category: r.category, notes: r.notes, source: 'labreport',
+      })));
+
+      // Vaccinations
+      const vacRes = await tryFetch(() => vaccinationsAPI.list());
+      if (vacRes?.data) allDocs.push(...vacRes.data.map(v => ({
+        id: `vaccination-${v.id}`, originalId: v.id, type: 'VACCINATION',
+        name: v.vaccineName, date: v.vaccinationDate, clinicName: v.clinicName,
+        administeredBy: v.administeredBy, doseNumber: v.doseNumber, totalDoses: v.totalDoses,
+        nextDoseDate: v.nextDoseDate, notes: v.notes, source: 'vaccination',
+      })));
+
+      // Insurance
+      const insRes = await tryFetch(() => insuranceCardsAPI.list());
+      if (insRes?.data) allDocs.push(...insRes.data.map(i => ({
+        id: `insurance-${i.id}`, originalId: i.id, type: 'INSURANCE',
+        name: i.providerName, date: i.validFrom || i.createdAt,
+        policyNumber: i.policyNumber, memberId: i.memberId,
+        validUntil: i.validUntil, notes: i.notes, source: 'insurance',
+      })));
+
+      // Discharge summaries
+      const disRes = await tryFetch(() => dischargeSummariesAPI.list());
+      if (disRes?.data) allDocs.push(...disRes.data.map(d => ({
+        id: `discharge-${d.id}`, originalId: d.id, type: 'DISCHARGE_SUMMARY',
+        name: `${d.hospitalName} - Discharge`, date: d.dischargeDate,
+        hospitalName: d.hospitalName, doctorName: d.doctorName,
+        diagnosis: d.diagnosis, admissionDate: d.admissionDate, notes: d.notes, source: 'discharge',
+      })));
+
+      // Other
+      const othRes = await tryFetch(() => otherDocumentsAPI.list());
+      if (othRes?.data) allDocs.push(...othRes.data.map(o => ({
+        id: `other-${o.id}`, originalId: o.id, type: 'OTHER',
+        name: o.documentName, date: o.documentDate, documentType: o.documentType,
+        sourceName: o.sourceName, notes: o.notes, source: 'other',
+      })));
+
+      allDocs.sort((a, b) => new Date(b.date) - new Date(a.date));
+      setDocuments(allDocs);
+      if (allDocs.length === 0 && hasError) toast.error('Failed to load some documents');
+    } catch (e) {
+      console.error('Failed to load documents:', e);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  /* ═══════════════════════  FILTERING / SORTING  ═══════════════════════ */
+  const filteredDocuments = (() => {
+    let docs = [...documents];
+
+    // Category
+    if (activeCategory !== 'ALL') docs = docs.filter(d => d.type === activeCategory);
+
+    // Search
+    if (searchQuery) {
+      const q = searchQuery.toLowerCase();
+      docs = docs.filter(d =>
+        d.name?.toLowerCase().includes(q) ||
+        d.doctorName?.toLowerCase().includes(q) ||
+        d.clinicName?.toLowerCase().includes(q) ||
+        d.labName?.toLowerCase().includes(q)
+      );
+    }
+
+    // Date range
+    if (dateFrom) docs = docs.filter(d => d.date && new Date(d.date) >= new Date(dateFrom));
+    if (dateTo) {
+      const to = new Date(dateTo); to.setHours(23, 59, 59, 999);
+      docs = docs.filter(d => d.date && new Date(d.date) <= to);
+    }
+
+    // Sort
+    docs.sort((a, b) => {
+      switch (sortBy) {
+        case 'date-asc':  return new Date(a.date) - new Date(b.date);
+        case 'name-asc':  return (a.name || '').localeCompare(b.name || '');
+        case 'name-desc': return (b.name || '').localeCompare(a.name || '');
+        default:          return new Date(b.date) - new Date(a.date); // date-desc
+      }
+    });
+
+    return docs;
+  })();
+
+  /* ═══════════════════════  DRAG & DROP  ═══════════════════════ */
+  const handleDragEnter = useCallback((e) => { e.preventDefault(); e.stopPropagation(); setIsDragging(true); }, []);
+  const handleDragLeave = useCallback((e) => { e.preventDefault(); e.stopPropagation(); if (e.target === dropZoneRef.current) setIsDragging(false); }, []);
+  const handleDragOver = useCallback((e) => { e.preventDefault(); e.stopPropagation(); }, []);
+  const handleDrop = useCallback((e) => {
+    e.preventDefault(); e.stopPropagation(); setIsDragging(false);
+    const files = e.dataTransfer.files;
+    if (files?.[0]) {
+      setUploadFile(files[0]);
+      setPreSelectCategory(activeCategory !== 'ALL' ? activeCategory : null);
+      setShowUploadModal(true);
+    }
+  }, [activeCategory]);
+
+  const handleFileSelect = (e) => {
+    const file = e.target.files[0];
+    if (file) {
+      setUploadFile(file);
+      setPreSelectCategory(activeCategory !== 'ALL' ? activeCategory : null);
+      setShowUploadModal(true);
+    }
+  };
+
+  /* ═══════════════════════  API HELPERS  ═══════════════════════ */
+  const getApiForSource = (source) => {
+    const map = { prescription: prescriptionsAPI, labreport: labReportsAPI, vaccination: vaccinationsAPI, insurance: insuranceCardsAPI, discharge: dischargeSummariesAPI, other: otherDocumentsAPI };
+    return map[source] || null;
+  };
+
+  const handleSelectDoc = async (doc) => {
+    if (selectedDocUrl) window.URL.revokeObjectURL(selectedDocUrl);
+    setSelectedDoc(doc);
+    setSelectedDocUrl(null);
+    setSelectedDocMime(null);
+    setLoadingPreview(true);
+    try {
+      const api = getApiForSource(doc.source);
+      if (!api) return;
+      const response = await api.view(doc.originalId);
+      const mimeType = response.headers?.['content-type'] || 'application/pdf';
+      const blob = new Blob([response.data], { type: mimeType });
+      setSelectedDocUrl(window.URL.createObjectURL(blob));
+      setSelectedDocMime(mimeType);
+    } catch { toast.error('Failed to load document preview'); }
+    finally { setLoadingPreview(false); }
+  };
+
+  const handleDownload = async (doc) => {
+    try {
+      const api = getApiForSource(doc.source);
+      if (!api) { toast.error('Cannot download this document type'); return; }
+      const response = await api.download(doc.originalId);
+      const mimeType = response.headers?.['content-type'] || 'application/octet-stream';
+      const url = window.URL.createObjectURL(new Blob([response.data], { type: mimeType }));
+      const link = document.createElement('a');
+      link.href = url;
+      let fileName = doc.name || 'document';
+      const cd = response.headers?.['content-disposition'];
+      if (cd) { const m = cd.match(/filename[^;=\n]*=((['"]).*?\2|[^;\n]*)/); if (m?.[1]) fileName = m[1].replace(/['"]/g, ''); }
+      if (!fileName.includes('.') && mimeType) {
+        const ext = { 'application/pdf': '.pdf', 'image/jpeg': '.jpg', 'image/png': '.png', 'image/gif': '.gif', 'image/webp': '.webp' }[mimeType] || '';
+        if (ext) fileName += ext;
+      }
+      link.setAttribute('download', fileName);
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      window.URL.revokeObjectURL(url);
+    } catch { toast.error('Failed to download document'); }
+  };
+
+  const handleShare = async (doc) => {
+    try {
+      if (navigator.share) {
+        await navigator.share({ title: doc.name, text: `Check out: ${doc.name}` });
+      } else {
+        await navigator.clipboard.writeText(doc.name);
+        toast.success('Document name copied to clipboard');
+      }
+    } catch { /* user cancelled share */ }
+  };
+
+  const handleDelete = (doc) => { setDeleteModal({ open: true, doc }); };
+  const confirmDelete = async () => {
+    const doc = deleteModal.doc;
+    if (!doc) return;
+    try {
+      const api = getApiForSource(doc.source);
+      if (!api) { toast.error('Cannot delete this document type'); return; }
+      await api.delete(doc.originalId);
+      toast.success('Document deleted');
+      if (selectedDoc?.id === doc.id) { setSelectedDoc(null); setSelectedDocUrl(null); }
+      loadDocuments();
+    } catch { toast.error('Failed to delete document'); }
+    finally { setDeleteModal({ open: false, doc: null }); }
+  };
+
+  /* ═══════════════════════  UPLOAD  ═══════════════════════ */
+  const handleUpload = async (formData) => {
+    let success = false;
+    try {
+      const token = localStorage.getItem('token');
+      switch (formData.category) {
+        case 'PRESCRIPTION': {
+          const ud = new FormData();
+          ud.append('file', uploadFile); ud.append('patientId', patient.id);
+          ud.append('doctorName', formData.doctorName); ud.append('clinicName', formData.clinicName);
+          ud.append('visitDate', formData.date);
+          if (formData.name) ud.append('prescriptionName', formData.name);
+          const res = await fetch('http://localhost:8080/api/v1/patients/prescriptions/upload', { method: 'POST', headers: { Authorization: `Bearer ${token}` }, body: ud });
+          success = res.ok;
+          if (!success) toast.error('Failed to upload prescription');
+          else toast.success('Prescription uploaded!');
+          break;
+        }
+        case 'LAB_REPORT': {
+          const ud = new FormData();
+          ud.append('file', uploadFile); ud.append('reportName', formData.name);
+          ud.append('testDate', formData.date); ud.append('category', formData.labCategory || 'OTHER');
+          if (formData.labName) ud.append('labName', formData.labName);
+          if (formData.doctorName) ud.append('doctorName', formData.doctorName);
+          if (formData.notes) ud.append('notes', formData.notes);
+          await labReportsAPI.upload(ud);
+          toast.success('Lab report uploaded!'); success = true; break;
+        }
+        case 'VACCINATION': {
+          const ud = new FormData();
+          ud.append('file', uploadFile); ud.append('vaccineName', formData.name);
+          ud.append('vaccinationDate', formData.date);
+          if (formData.clinicName) ud.append('clinicName', formData.clinicName);
+          if (formData.doctorName) ud.append('administeredBy', formData.doctorName);
+          if (formData.notes) ud.append('notes', formData.notes);
+          await vaccinationsAPI.upload(ud);
+          toast.success('Vaccination record uploaded!'); success = true; break;
+        }
+        case 'INSURANCE': {
+          const ud = new FormData();
+          ud.append('file', uploadFile); ud.append('providerName', formData.name);
+          if (formData.notes) ud.append('notes', formData.notes);
+          await insuranceCardsAPI.upload(ud);
+          toast.success('Insurance card uploaded!'); success = true; break;
+        }
+        case 'DISCHARGE_SUMMARY': {
+          const ud = new FormData();
+          ud.append('file', uploadFile); ud.append('hospitalName', formData.clinicName || formData.name);
+          ud.append('dischargeDate', formData.date);
+          if (formData.doctorName) ud.append('doctorName', formData.doctorName);
+          if (formData.notes) ud.append('notes', formData.notes);
+          await dischargeSummariesAPI.upload(ud);
+          toast.success('Discharge summary uploaded!'); success = true; break;
+        }
+        default: {
+          const ud = new FormData();
+          ud.append('file', uploadFile); ud.append('documentName', formData.name);
+          ud.append('documentDate', formData.date);
+          if (formData.notes) ud.append('notes', formData.notes);
+          await otherDocumentsAPI.upload(ud);
+          toast.success('Document uploaded!'); success = true; break;
+        }
+      }
+    } catch { toast.error('Upload failed'); }
+    if (success) { setShowUploadModal(false); setUploadFile(null); setPreSelectCategory(null); loadDocuments(); }
+  };
+
+  /* ═══════════════════════  DERIVED  ═══════════════════════ */
+  const providerName = (doc) => doc.doctorName || doc.labName || doc.clinicName || doc.hospitalName || doc.administeredBy || doc.sourceName || null;
+
+  /* ═══════════════════════  RENDER  ═══════════════════════ */
+  if (loading) {
+    return (
+      <div className="flex items-center justify-center h-64">
+        <div className="w-8 h-8 border-4 rounded-full animate-spin" style={{ borderColor: '#0B39A8', borderTopColor: 'transparent' }} />
+      </div>
+    );
+  }
+
+  return (
+    <div
+      className="min-h-[calc(100vh-120px)] -m-4 sm:-m-5 md:-m-6"
+      style={{ backgroundColor: '#F4F7FA' }}
+      onDragEnter={handleDragEnter}
+      onDragOver={handleDragOver}
+      onDragLeave={handleDragLeave}
+      onDrop={handleDrop}
+      ref={dropZoneRef}
+    >
+      {/* Drag overlay */}
+      {isDragging && (
+        <div className="fixed inset-0 bg-black/60 z-50 flex items-center justify-center pointer-events-none">
+          <div className="p-12 rounded-3xl border-4 border-dashed" style={{ borderColor: '#0B39A8', backgroundColor: 'rgba(11,57,168,0.12)' }}>
+            <Upload className="w-16 h-16 mx-auto mb-4 text-white" />
+            <p className="text-xl font-bold text-white">Drop file to upload</p>
+          </div>
+        </div>
+      )}
+
+      <div className="max-w-[1600px] mx-auto px-4 sm:px-6 lg:px-8 py-6">
+        {/* ── Header Row ── */}
+        <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 mb-6">
+          <div>
+            <h1 className="text-2xl font-extrabold text-slate-900">Documents</h1>
+            <p className="text-sm text-slate-500 mt-0.5">{documents.length} document{documents.length !== 1 ? 's' : ''} total</p>
+          </div>
+          <label
+            className="flex items-center gap-2 px-6 py-3 text-white rounded-[28px] text-sm font-bold cursor-pointer shadow-lg transition-all hover:opacity-90"
+            style={{ backgroundColor: '#0B39A8', boxShadow: '0 4px 16px rgba(11,57,168,0.25)' }}
+          >
+            <MIcon name="scan" className="text-lg" />
+            Scan New Document
+            <input type="file" accept=".pdf,.jpg,.jpeg,.png" onChange={handleFileSelect} className="hidden" />
+          </label>
+        </div>
+
+        {/* ── Category Pills ── */}
+        <div className="flex flex-wrap gap-2 mb-5">
+          {CATEGORIES.map(cat => {
+            const isActive = activeCategory === cat.id;
+            return (
+              <button
+                key={cat.id}
+                onClick={() => setActiveCategory(cat.id)}
+                className={`flex items-center gap-2 px-4 py-2 rounded-full text-xs font-bold transition-all ${
+                  isActive
+                    ? 'bg-[#0B39A8] text-white shadow-md shadow-blue-100'
+                    : 'bg-white text-slate-500 hover:bg-slate-50 border border-slate-200'
+                }`}
+              >
+                <MIcon name={cat.icon} className="text-base" style={{ color: isActive ? '#fff' : cat.color }} filled />
+                {cat.label}
+                {cat.id !== 'ALL' && (
+                  <span className={`ml-0.5 text-[10px] font-extrabold ${isActive ? 'text-white/70' : 'text-slate-400'}`}>
+                    {documents.filter(d => d.type === cat.id).length}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </div>
+
+        {/* ── Filter Bar ── */}
+        <div className="flex flex-wrap items-center gap-3 mb-6">
+          {/* Search */}
+          <div className="relative flex-1 min-w-[200px] max-w-sm">
+            <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+            <input
+              type="text"
+              placeholder="Search documents..."
+              value={searchQuery}
+              onChange={e => setSearchQuery(e.target.value)}
+              className="w-full pl-9 pr-4 py-2.5 rounded-[14px] border border-slate-200 bg-white text-sm focus:outline-none focus:ring-2 focus:ring-blue-100 focus:border-blue-300"
+            />
+          </div>
+
+          {/* Sort */}
+          <div className="relative">
+            <select
+              value={sortBy}
+              onChange={e => setSortBy(e.target.value)}
+              className="appearance-none pl-4 pr-8 py-2.5 rounded-[14px] border border-slate-200 bg-white text-xs font-bold text-slate-600 cursor-pointer focus:outline-none focus:ring-2 focus:ring-blue-100"
+            >
+              {SORT_OPTIONS.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
+            </select>
+            <ChevronDown className="w-3.5 h-3.5 absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
+          </div>
+
+          {/* Date range */}
+          <input
+            type="date"
+            value={dateFrom}
+            onChange={e => setDateFrom(e.target.value)}
+            className="px-3 py-2.5 rounded-[14px] border border-slate-200 bg-white text-xs font-bold text-slate-600 focus:outline-none focus:ring-2 focus:ring-blue-100"
+            title="From date"
+          />
+          <span className="text-slate-400 text-xs font-bold">–</span>
+          <input
+            type="date"
+            value={dateTo}
+            onChange={e => setDateTo(e.target.value)}
+            className="px-3 py-2.5 rounded-[14px] border border-slate-200 bg-white text-xs font-bold text-slate-600 focus:outline-none focus:ring-2 focus:ring-blue-100"
+            title="To date"
+          />
+
+          {(searchQuery || dateFrom || dateTo || activeCategory !== 'ALL') && (
+            <button
+              onClick={() => { setSearchQuery(''); setDateFrom(''); setDateTo(''); setActiveCategory('ALL'); setSortBy('date-desc'); }}
+              className="text-xs font-bold text-[#0B39A8] hover:underline"
+            >
+              Clear all
+            </button>
+          )}
+        </div>
+
+        {/* ── Main Content Area ── */}
+        {filteredDocuments.length === 0 ? (
+          /* Empty state */
+          <div className="flex flex-col items-center justify-center py-24">
+            <div className="w-20 h-20 rounded-[28px] bg-white border border-slate-200 flex items-center justify-center mb-5 shadow-sm">
+              <MIcon name="folder_open" className="text-4xl text-slate-300" />
+            </div>
+            <h3 className="text-lg font-extrabold text-slate-700">No documents found</h3>
+            <p className="text-sm text-slate-400 mt-1">Upload your first document to get started</p>
+          </div>
+        ) : (
+          <div className="flex gap-6 transition-all duration-300">
+            {/* ── Document Grid ── */}
+            <div className="flex-1 min-w-0 transition-all duration-300">
+              <div className={`grid gap-4 ${
+                selectedDoc
+                  ? 'grid-cols-1 md:grid-cols-2 xl:grid-cols-3'
+                  : 'grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5'
+              }`}>
+                {filteredDocuments.map(doc => {
+                  const cat = getCatMeta(doc.type);
+                  const provider = providerName(doc);
+                  const isSelected = selectedDoc?.id === doc.id;
+
+                  return (
+                    <button
+                      key={doc.id}
+                      onClick={() => handleSelectDoc(doc)}
+                      className={`group text-left bg-white rounded-[28px] p-5 border-2 transition-all duration-200 cursor-pointer hover:-translate-y-1 hover:shadow-xl ${
+                        isSelected
+                          ? 'border-[#0B39A8] shadow-lg shadow-blue-100'
+                          : 'border-transparent shadow-sm hover:border-slate-200'
+                      }`}
+                    >
+                      {/* Icon + Date badge */}
+                      <div className="flex items-start justify-between mb-4">
+                        <div
+                          className="w-12 h-12 rounded-2xl flex items-center justify-center"
+                          style={{ backgroundColor: `${cat.color}12` }}
+                        >
+                          <MIcon name={cat.icon} className="text-2xl" style={{ color: cat.color }} filled />
+                        </div>
+                        <span className="text-[11px] font-bold text-slate-400 bg-slate-50 px-2.5 py-1 rounded-full uppercase tracking-wider">
+                          {fmtDate(doc.date)}
+                        </span>
+                      </div>
+
+                      {/* Title */}
+                      <h3 className="text-lg font-extrabold text-slate-800 leading-snug mb-1 line-clamp-2 group-hover:text-[#0B39A8] transition-colors">
+                        {doc.name}
+                      </h3>
+
+                      {/* Category label */}
+                      <p className="text-[11px] font-bold uppercase tracking-widest mb-4" style={{ color: cat.color }}>
+                        {cat.label}
+                      </p>
+
+                      {/* Provider */}
+                      {provider && (
+                        <div className="flex items-center gap-2.5 pt-3 border-t border-slate-100">
+                          <div className="w-8 h-8 rounded-full bg-[#0B39A8] flex items-center justify-center flex-shrink-0">
+                            <span className="text-[10px] font-extrabold text-white">{initials(provider)}</span>
+                          </div>
+                          <span className="text-xs font-bold text-slate-500 truncate">
+                            {doc.doctorName ? `Dr. ${doc.doctorName}` : provider}
+                          </span>
+                        </div>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* ── Sidebar (visible when doc selected) ── */}
+            {selectedDoc && (
+              <div
+                className="hidden lg:block w-[340px] flex-shrink-0 space-y-4 sticky top-6 self-start"
+                style={{ maxHeight: 'calc(100vh - 200px)', overflowY: 'auto', scrollbarWidth: 'thin' }}
+              >
+                {/* Close sidebar button */}
+                <div className="flex justify-end">
+                  <button
+                    onClick={() => { setSelectedDoc(null); setSelectedDocUrl(null); }}
+                    className="p-1.5 rounded-full hover:bg-slate-100 transition-colors"
+                  >
+                    <X className="w-4 h-4 text-slate-400" />
+                  </button>
+                </div>
+
+                {/* Document Info Card */}
+                <div className="bg-white rounded-[28px] p-6 shadow-sm border border-slate-100">
+                  <h4 className="text-xs font-bold text-slate-400 uppercase tracking-widest mb-5">Document Info</h4>
+
+                  {/* File icon + name */}
+                  <div className="flex items-start gap-3 mb-5">
+                    <div
+                      className="w-11 h-11 rounded-xl flex items-center justify-center flex-shrink-0"
+                      style={{ backgroundColor: `${getCatMeta(selectedDoc.type).color}12` }}
+                    >
+                      <MIcon name={getCatMeta(selectedDoc.type).icon} className="text-xl" style={{ color: getCatMeta(selectedDoc.type).color }} filled />
+                    </div>
+                    <div className="min-w-0">
+                      <h3 className="text-sm font-extrabold text-slate-800 leading-snug break-words">{selectedDoc.name}</h3>
+                      <p className="text-[11px] font-bold text-slate-400 uppercase tracking-wider mt-0.5">
+                        {getCatMeta(selectedDoc.type).label}
+                      </p>
+                    </div>
+                  </div>
+
+                  {/* Details */}
+                  <div className="space-y-3">
+                    {selectedDocMime && (
+                      <div className="flex justify-between">
+                        <span className="text-[11px] font-bold text-slate-400 uppercase">File Type</span>
+                        <span className="text-xs font-bold text-slate-600">{getFileTypeDescription(selectedDocMime)}</span>
+                      </div>
+                    )}
+                    <div className="flex justify-between">
+                      <span className="text-[11px] font-bold text-slate-400 uppercase">Added On</span>
+                      <span className="text-xs font-bold text-slate-600">{fmtDate(selectedDoc.date)}</span>
+                    </div>
+                    {selectedDoc.category && (
+                      <div className="flex justify-between">
+                        <span className="text-[11px] font-bold text-slate-400 uppercase">Test Type</span>
+                        <span className="text-xs font-bold text-slate-600">
+                          {selectedDoc.category.replace(/_/g, ' ').toLowerCase().replace(/\b\w/g, l => l.toUpperCase())}
+                        </span>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Provider section */}
+                  {providerName(selectedDoc) && (
+                    <div className="flex items-center gap-3 mt-5 pt-4 border-t border-slate-100">
+                      <div className="w-9 h-9 rounded-full bg-[#0B39A8] flex items-center justify-center flex-shrink-0">
+                        <span className="text-[10px] font-extrabold text-white">{initials(providerName(selectedDoc))}</span>
+                      </div>
+                      <div>
+                        <p className="text-xs font-extrabold text-slate-700">
+                          {selectedDoc.doctorName ? `Dr. ${selectedDoc.doctorName}` : providerName(selectedDoc)}
+                        </p>
+                        {selectedDoc.clinicName && (
+                          <p className="text-[11px] text-slate-400 font-bold">{selectedDoc.clinicName}</p>
+                        )}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Notes */}
+                  {selectedDoc.notes && (
+                    <div className="mt-4 pt-4 border-t border-slate-100">
+                      <p className="text-[11px] font-bold text-slate-400 uppercase tracking-wider mb-1">Notes</p>
+                      <p className="text-xs text-slate-600 leading-relaxed italic">"{selectedDoc.notes}"</p>
+                    </div>
+                  )}
+                </div>
+
+                {/* Quick Actions Card (royal blue) */}
+                <div className="bg-[#0B39A8] rounded-[28px] p-6 text-white shadow-lg" style={{ boxShadow: '0 8px 24px rgba(11,57,168,0.3)' }}>
+                  <h4 className="text-xs font-bold text-white/60 uppercase tracking-widest mb-4">Quick Actions</h4>
+
+                  <div className="flex gap-3 mb-3">
+                    <button
+                      onClick={() => selectedDocUrl && window.open(selectedDocUrl, '_blank')}
+                      className="flex-1 flex items-center justify-center gap-2 py-3 rounded-2xl bg-white/15 hover:bg-white/25 transition-all text-sm font-bold"
+                    >
+                      <Eye className="w-4 h-4" />
+                      View
+                    </button>
+                    <button
+                      onClick={() => handleShare(selectedDoc)}
+                      className="flex-1 flex items-center justify-center gap-2 py-3 rounded-2xl bg-white/15 hover:bg-white/25 transition-all text-sm font-bold"
+                    >
+                      <Share2 className="w-4 h-4" />
+                      Share
+                    </button>
+                  </div>
+
+                  <button
+                    onClick={() => handleDownload(selectedDoc)}
+                    className="w-full flex items-center justify-center gap-2 py-3.5 rounded-2xl bg-white text-[#0B39A8] font-extrabold text-sm shadow-md hover:shadow-lg transition-all"
+                  >
+                    <Download className="w-4 h-4" />
+                    Download
+                  </button>
+
+                  <button
+                    onClick={() => handleDelete(selectedDoc)}
+                    className="w-full flex items-center justify-center gap-2 py-3 rounded-2xl bg-white/10 hover:bg-red-500/80 transition-all text-sm font-bold mt-3 text-white/70 hover:text-white"
+                  >
+                    <Trash2 className="w-4 h-4" />
+                    Delete
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+
+      {/* ── Mobile: Bottom Sheet when doc selected ── */}
+      {selectedDoc && (
+        <div className="lg:hidden fixed inset-x-0 bottom-0 z-40 bg-white rounded-t-[28px] shadow-2xl border-t border-slate-200 p-5 pb-8 space-y-4" style={{ boxShadow: '0 -8px 30px rgba(0,0,0,0.12)' }}>
+          <div className="flex items-start gap-3">
+            <div
+              className="w-10 h-10 rounded-xl flex items-center justify-center flex-shrink-0"
+              style={{ backgroundColor: `${getCatMeta(selectedDoc.type).color}12` }}
+            >
+              <MIcon name={getCatMeta(selectedDoc.type).icon} className="text-lg" style={{ color: getCatMeta(selectedDoc.type).color }} filled />
+            </div>
+            <div className="flex-1 min-w-0">
+              <h3 className="text-sm font-extrabold text-slate-800 truncate">{selectedDoc.name}</h3>
+              <p className="text-[11px] font-bold text-slate-400">{fmtDate(selectedDoc.date)}</p>
+            </div>
+            <button onClick={() => { setSelectedDoc(null); setSelectedDocUrl(null); }} className="p-1">
+              <X className="w-5 h-5 text-slate-400" />
+            </button>
+          </div>
+          <div className="flex gap-2">
+            <button
+              onClick={() => selectedDocUrl && window.open(selectedDocUrl, '_blank')}
+              className="flex-1 flex items-center justify-center gap-2 py-3 rounded-2xl border border-slate-200 text-sm font-bold text-slate-700"
+            >
+              <Eye className="w-4 h-4" /> View
+            </button>
+            <button
+              onClick={() => handleShare(selectedDoc)}
+              className="flex-1 flex items-center justify-center gap-2 py-3 rounded-2xl border border-slate-200 text-sm font-bold text-slate-700"
+            >
+              <Share2 className="w-4 h-4" /> Share
+            </button>
+            <button
+              onClick={() => handleDownload(selectedDoc)}
+              className="flex-1 flex items-center justify-center gap-2 py-3 rounded-2xl bg-[#0B39A8] text-white text-sm font-extrabold shadow-md"
+            >
+              <Download className="w-4 h-4" /> Download
+            </button>
+            <button
+              onClick={() => handleDelete(selectedDoc)}
+              className="flex items-center justify-center px-3 py-3 rounded-2xl border border-red-200 text-red-500"
+            >
+              <Trash2 className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Upload Modal */}
+      {showUploadModal && (
+        <UploadModal
+          file={uploadFile}
+          preSelectCategory={preSelectCategory}
+          onClose={() => { setShowUploadModal(false); setUploadFile(null); setPreSelectCategory(null); }}
+          onUpload={handleUpload}
+        />
+      )}
+
+      {/* Delete Confirmation */}
+      <ConfirmModal
+        isOpen={deleteModal.open}
+        onClose={() => setDeleteModal({ open: false, doc: null })}
+        onConfirm={confirmDelete}
+        title="Delete Document"
+        message={`Are you sure you want to delete "${deleteModal.doc?.name}"? This action cannot be undone.`}
+        confirmText="Delete"
+        theme={theme}
+      />
+    </div>
+  );
+}
+
+/* =================================================================== */
+/*  UPLOAD MODAL                                                        */
+/* =================================================================== */
+function UploadModal({ file, preSelectCategory, onClose, onUpload }) {
+  const [formData, setFormData] = useState({
+    category: preSelectCategory || '',
+    name: file?.name?.replace(/\.[^/.]+$/, '') || '',
+    date: format(new Date(), 'yyyy-MM-dd'),
+    doctorName: '', clinicName: '', labName: '', labCategory: 'OTHER', notes: '',
+  });
+
+  const handleSubmit = (e) => {
+    e.preventDefault();
+    if (!formData.category) { alert('Please select a document category'); return; }
+    if (!formData.name) { alert('Please enter a document name'); return; }
+    const sel = new Date(formData.date);
+    const today = new Date(); today.setHours(23, 59, 59, 999);
+    if (sel > today) { alert('Document date cannot be in the future'); return; }
+    onUpload(formData);
+  };
+
+  return (
+    <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4" onClick={(e) => e.target === e.currentTarget && onClose()}>
+      <div className="w-full max-w-2xl rounded-[28px] bg-white overflow-hidden shadow-2xl" style={{ maxHeight: '90vh' }} onClick={e => e.stopPropagation()}>
+        {/* Header */}
+        <div className="p-6 border-b border-slate-100">
+          <div className="flex items-center justify-between">
+            <h2 className="text-xl font-extrabold text-slate-900">Upload Document</h2>
+            <button onClick={onClose} className="p-2 rounded-xl hover:bg-slate-50 transition-colors">
+              <X className="w-5 h-5 text-slate-400" />
+            </button>
+          </div>
+          <div className="mt-4 p-3 rounded-2xl bg-blue-50 flex items-center gap-3">
+            <FileText className="w-8 h-8 text-[#0B39A8]" />
+            <div className="flex-1 min-w-0">
+              <p className="font-bold text-slate-800 truncate text-sm">{file?.name}</p>
+              <p className="text-[11px] text-slate-500 font-bold">{file && (file.size / 1024 / 1024).toFixed(2)} MB</p>
+            </div>
+          </div>
+        </div>
+
+        {/* Form */}
+        <form onSubmit={handleSubmit} className="p-6 space-y-4 overflow-y-auto" style={{ maxHeight: 'calc(90vh - 180px)' }}>
+          {/* Category grid */}
+          <div>
+            <label className="block text-sm font-bold text-slate-700 mb-2">Document Category *</label>
+            <div className="grid grid-cols-2 gap-2">
+              {CATEGORIES.filter(c => c.id !== 'ALL').map(cat => {
+                const isSelected = formData.category === cat.id;
+                return (
+                  <button
+                    key={cat.id} type="button"
+                    onClick={() => setFormData({ ...formData, category: cat.id })}
+                    className={`flex items-center gap-2 p-3 rounded-2xl border-2 transition-all text-left ${isSelected ? 'border-[#0B39A8] bg-blue-50' : 'border-slate-200 hover:border-slate-300'}`}
+                  >
+                    <MIcon name={cat.icon} className="text-lg" style={{ color: cat.color }} filled />
+                    <span className="text-sm font-bold text-slate-700">{cat.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Name */}
+          <div>
+            <label className="block text-sm font-bold text-slate-700 mb-2">Document Name *</label>
+            <input type="text" value={formData.name} onChange={e => setFormData({ ...formData, name: e.target.value })} required
+              className="w-full px-4 py-2.5 rounded-2xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-blue-100 focus:border-blue-300"
+              placeholder="e.g., Blood Test Results" />
+          </div>
+
+          {/* Date */}
+          <div>
+            <label className="block text-sm font-bold text-slate-700 mb-2">Date *</label>
+            <input type="date" value={formData.date} onChange={e => setFormData({ ...formData, date: e.target.value })} required
+              max={format(new Date(), 'yyyy-MM-dd')}
+              className="w-full px-4 py-2.5 rounded-2xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-blue-100 focus:border-blue-300" />
+          </div>
+
+          {/* Prescription-specific */}
+          {formData.category === 'PRESCRIPTION' && (
+            <>
+              <div>
+                <label className="block text-sm font-bold text-slate-700 mb-2">Doctor Name *</label>
+                <input type="text" value={formData.doctorName} onChange={e => setFormData({ ...formData, doctorName: e.target.value })} required
+                  className="w-full px-4 py-2.5 rounded-2xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-blue-100" placeholder="Dr. Smith" />
+              </div>
+              <div>
+                <label className="block text-sm font-bold text-slate-700 mb-2">Clinic/Hospital *</label>
+                <input type="text" value={formData.clinicName} onChange={e => setFormData({ ...formData, clinicName: e.target.value })} required
+                  className="w-full px-4 py-2.5 rounded-2xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-blue-100" placeholder="City Hospital" />
+              </div>
+            </>
+          )}
+
+          {/* Lab Report specific */}
+          {formData.category === 'LAB_REPORT' && (
+            <>
+              <div>
+                <label className="block text-sm font-bold text-slate-700 mb-2">Test Type *</label>
+                <select value={formData.labCategory} onChange={e => setFormData({ ...formData, labCategory: e.target.value })} required
+                  className="w-full px-4 py-2.5 rounded-2xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-blue-100">
+                  {LAB_CATEGORIES.map(c => <option key={c.value} value={c.value}>{c.label}</option>)}
+                </select>
+              </div>
+              <div>
+                <label className="block text-sm font-bold text-slate-700 mb-2">Lab Name</label>
+                <input type="text" value={formData.labName} onChange={e => setFormData({ ...formData, labName: e.target.value })}
+                  className="w-full px-4 py-2.5 rounded-2xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-blue-100" placeholder="Quest Diagnostics" />
+              </div>
+              <div>
+                <label className="block text-sm font-bold text-slate-700 mb-2">Doctor Name</label>
+                <input type="text" value={formData.doctorName} onChange={e => setFormData({ ...formData, doctorName: e.target.value })}
+                  className="w-full px-4 py-2.5 rounded-2xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-blue-100" placeholder="Dr. Smith" />
+              </div>
+            </>
+          )}
+
+          {/* Notes */}
+          <div>
+            <label className="block text-sm font-bold text-slate-700 mb-2">Notes (Optional)</label>
+            <textarea value={formData.notes} onChange={e => setFormData({ ...formData, notes: e.target.value })}
+              rows="2" className="w-full px-4 py-2.5 rounded-2xl border border-slate-200 text-sm resize-none focus:outline-none focus:ring-2 focus:ring-blue-100"
+              placeholder="Additional notes..." />
+          </div>
+
+          {/* Buttons */}
+          <div className="flex gap-3 pt-4">
+            <button type="button" onClick={onClose}
+              className="flex-1 px-4 py-3 rounded-2xl font-bold border border-slate-200 text-slate-700 hover:bg-slate-50 transition-all">
+              Cancel
+            </button>
+            <button type="submit"
+              className="flex-1 px-4 py-3 rounded-2xl font-extrabold text-white shadow-lg hover:opacity-90 transition-all"
+              style={{ backgroundColor: '#0B39A8' }}>
+              Upload
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+}

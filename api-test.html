@@ -1,0 +1,333 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>API Test - JIVVON</title>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+            background: #f5f5f5;
+            padding: 20px;
+        }
+        .container {
+            max-width: 800px;
+            margin: 0 auto;
+            background: white;
+            padding: 30px;
+            border-radius: 8px;
+            box-shadow: 0 2px 4px rgba(0,0,0,0.1);
+        }
+        h1 {
+            color: #2563eb;
+            margin-bottom: 20px;
+        }
+        h2 {
+            color: #333;
+            margin-top: 30px;
+            margin-bottom: 15px;
+            border-bottom: 2px solid #e5e7eb;
+            padding-bottom: 10px;
+        }
+        .form-group {
+            margin-bottom: 15px;
+        }
+        label {
+            display: block;
+            margin-bottom: 5px;
+            color: #555;
+            font-weight: 500;
+        }
+        input {
+            width: 100%;
+            padding: 10px;
+            border: 1px solid #d1d5db;
+            border-radius: 4px;
+            font-size: 14px;
+        }
+        button {
+            background: #2563eb;
+            color: white;
+            border: none;
+            padding: 12px 24px;
+            border-radius: 4px;
+            cursor: pointer;
+            font-size: 14px;
+            font-weight: 600;
+            margin-right: 10px;
+            margin-top: 10px;
+        }
+        button:hover {
+            background: #1d4ed8;
+        }
+        button.secondary {
+            background: #6b7280;
+        }
+        button.secondary:hover {
+            background: #4b5563;
+        }
+        .response {
+            margin-top: 20px;
+            padding: 15px;
+            background: #f9fafb;
+            border: 1px solid #e5e7eb;
+            border-radius: 4px;
+            font-family: 'Courier New', monospace;
+            font-size: 12px;
+            white-space: pre-wrap;
+            word-wrap: break-word;
+            max-height: 400px;
+            overflow-y: auto;
+        }
+        .success {
+            background: #d1fae5;
+            border-color: #6ee7b7;
+            color: #065f46;
+        }
+        .error {
+            background: #fee2e2;
+            border-color: #fca5a5;
+            color: #991b1b;
+        }
+        .info {
+            background: #dbeafe;
+            border-color: #93c5fd;
+            color: #1e40af;
+        }
+        .token-info {
+            margin-top: 10px;
+            padding: 10px;
+            background: #fef3c7;
+            border: 1px solid #fbbf24;
+            border-radius: 4px;
+            font-size: 12px;
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <h1>🏥 JIVVON API Integration Test</h1>
+        <p style="color: #6b7280; margin-bottom: 20px;">Test the authentication endpoints and verify the API integration</p>
+
+        <h2>📝 Register New User</h2>
+        <div class="form-group">
+            <label>Full Name</label>
+            <input type="text" id="regFullName" placeholder="John Doe" value="Test User">
+        </div>
+        <div class="form-group">
+            <label>Email</label>
+            <input type="email" id="regEmail" placeholder="john@example.com" value="test@example.com">
+        </div>
+        <div class="form-group">
+            <label>Password</label>
+            <input type="password" id="regPassword" placeholder="Enter password" value="password123">
+        </div>
+        <button onclick="testRegister()">Register</button>
+        <div id="registerResponse" class="response" style="display: none;"></div>
+
+        <h2>🔐 Login Existing User</h2>
+        <div class="form-group">
+            <label>Email</label>
+            <input type="email" id="loginEmail" placeholder="john@example.com" value="test@example.com">
+        </div>
+        <div class="form-group">
+            <label>Password</label>
+            <input type="password" id="loginPassword" placeholder="Enter password" value="password123">
+        </div>
+        <button onclick="testLogin()">Login</button>
+        <div id="loginResponse" class="response" style="display: none;"></div>
+
+        <h2>🔑 Token Management</h2>
+        <div class="token-info" id="tokenInfo">No token stored yet</div>
+        <button onclick="checkToken()">Check Token</button>
+        <button class="secondary" onclick="clearToken()">Clear Token</button>
+
+        <h2>👤 Get Patient Profile (Protected)</h2>
+        <button onclick="testGetProfile()">Get My Profile</button>
+        <div id="profileResponse" class="response" style="display: none;"></div>
+
+        <h2>ℹ️ API Configuration</h2>
+        <div class="info response" style="display: block;">
+API Base URL: <strong>http://localhost:8080/api/v1</strong>
+Auth Endpoints: <strong>http://localhost:8080/api/auth</strong>
+
+<strong>Available Endpoints:</strong>
+POST /api/auth/register - Register new user
+POST /api/auth/login - Login existing user
+POST /api/auth/google - Google OAuth (not implemented yet)
+GET  /api/v1/patients/me - Get current patient profile (requires auth)
+        </div>
+    </div>
+
+    <script>
+        const API_BASE_URL = 'http://localhost:8080';
+
+        function showResponse(elementId, data, isSuccess = true) {
+            const element = document.getElementById(elementId);
+            element.style.display = 'block';
+            element.className = isSuccess ? 'response success' : 'response error';
+            element.textContent = JSON.stringify(data, null, 2);
+        }
+
+        async function testRegister() {
+            const fullName = document.getElementById('regFullName').value;
+            const email = document.getElementById('regEmail').value;
+            const password = document.getElementById('regPassword').value;
+
+            try {
+                const response = await fetch(`${API_BASE_URL}/api/auth/register`, {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                    },
+                    body: JSON.stringify({ fullName, email, password })
+                });
+
+                const data = await response.json();
+
+                if (response.ok) {
+                    localStorage.setItem('token', data.accessToken);
+                    localStorage.setItem('user', JSON.stringify({ email, fullName }));
+                    showResponse('registerResponse', {
+                        status: 'SUCCESS',
+                        message: 'User registered successfully!',
+                        data: data
+                    }, true);
+                    updateTokenInfo();
+                } else {
+                    showResponse('registerResponse', {
+                        status: 'ERROR',
+                        message: data.message || 'Registration failed',
+                        error: data
+                    }, false);
+                }
+            } catch (error) {
+                showResponse('registerResponse', {
+                    status: 'NETWORK ERROR',
+                    message: error.message,
+                    error: error.toString()
+                }, false);
+            }
+        }
+
+        async function testLogin() {
+            const email = document.getElementById('loginEmail').value;
+            const password = document.getElementById('loginPassword').value;
+
+            try {
+                const response = await fetch(`${API_BASE_URL}/api/auth/login`, {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                    },
+                    body: JSON.stringify({ email, password })
+                });
+
+                const data = await response.json();
+
+                if (response.ok) {
+                    localStorage.setItem('token', data.accessToken);
+                    localStorage.setItem('user', JSON.stringify({ email }));
+                    showResponse('loginResponse', {
+                        status: 'SUCCESS',
+                        message: 'Login successful!',
+                        data: data
+                    }, true);
+                    updateTokenInfo();
+                } else {
+                    showResponse('loginResponse', {
+                        status: 'ERROR',
+                        message: 'Invalid credentials',
+                        error: data
+                    }, false);
+                }
+            } catch (error) {
+                showResponse('loginResponse', {
+                    status: 'NETWORK ERROR',
+                    message: error.message,
+                    error: error.toString()
+                }, false);
+            }
+        }
+
+        async function testGetProfile() {
+            const token = localStorage.getItem('token');
+            
+            if (!token) {
+                showResponse('profileResponse', {
+                    status: 'ERROR',
+                    message: 'No token found. Please login first.'
+                }, false);
+                return;
+            }
+
+            try {
+                const response = await fetch(`${API_BASE_URL}/api/v1/patients/me`, {
+                    method: 'GET',
+                    headers: {
+                        'Authorization': `Bearer ${token}`,
+                        'Content-Type': 'application/json',
+                    }
+                });
+
+                const data = await response.json();
+
+                if (response.ok) {
+                    showResponse('profileResponse', {
+                        status: 'SUCCESS',
+                        message: 'Profile fetched successfully!',
+                        data: data
+                    }, true);
+                } else {
+                    showResponse('profileResponse', {
+                        status: 'ERROR',
+                        message: response.status === 401 ? 'Unauthorized - Token may be invalid' : 'Failed to fetch profile',
+                        error: data
+                    }, false);
+                }
+            } catch (error) {
+                showResponse('profileResponse', {
+                    status: 'NETWORK ERROR',
+                    message: error.message,
+                    error: error.toString()
+                }, false);
+            }
+        }
+
+        function checkToken() {
+            updateTokenInfo();
+        }
+
+        function updateTokenInfo() {
+            const token = localStorage.getItem('token');
+            const user = localStorage.getItem('user');
+            const tokenInfo = document.getElementById('tokenInfo');
+
+            if (token) {
+                const tokenPreview = token.substring(0, 30) + '...';
+                tokenInfo.innerHTML = `
+                    <strong>Token Stored:</strong> ${tokenPreview}<br>
+                    <strong>User Data:</strong> ${user || 'None'}
+                `;
+            } else {
+                tokenInfo.textContent = 'No token stored yet';
+            }
+        }
+
+        function clearToken() {
+            localStorage.removeItem('token');
+            localStorage.removeItem('user');
+            updateTokenInfo();
+            alert('Token cleared!');
+        }
+
+        // Initialize
+        updateTokenInfo();
+    </script>
+</body>
+</html>

@@ -1,0 +1,399 @@
+import { useState } from 'react';
+import { useNavigate } from 'react-router-dom';
+import { GoogleLogin } from '@react-oauth/google';
+import { jwtDecode } from 'jwt-decode';
+import { useAuth } from '../context/AuthContext';
+import { useToast } from '../context/ToastContext';
+import { useTheme } from '../context/ThemeContext';
+import { Mail, Sun, Moon, Loader2, Eye, EyeOff, ArrowLeft, Lock } from 'lucide-react';
+
+export default function Welcome() {
+  const [activeTab, setActiveTab] = useState('login');
+  const [showEmailForm, setShowEmailForm] = useState(false);
+  const [showPassword, setShowPassword] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const { login, register } = useAuth();
+  const { theme, toggleTheme } = useTheme();
+  const toast = useToast();
+  const navigate = useNavigate();
+
+  const [formData, setFormData] = useState({
+    fullName: '',
+    email: '',
+    password: '',
+    phone: '',
+  });
+
+  const handleChange = (e) => {
+    setFormData({ ...formData, [e.target.name]: e.target.value });
+  };
+
+  const handleSubmit = async (e) => {
+    e.preventDefault();
+    setLoading(true);
+
+    try {
+      if (activeTab === 'login') {
+        await login(formData.email, formData.password);
+        toast.success('Welcome back!');
+      } else {
+        await register(formData);
+        toast.success('Account created successfully!');
+      }
+      navigate('/dashboard');
+    } catch (error) {
+      toast.error(error.response?.data?.message || 'Authentication failed');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleGoogleSuccess = async (credentialResponse) => {
+    try {
+      const decoded = jwtDecode(credentialResponse.credential);
+      
+      const response = await fetch('http://localhost:8080/api/auth/google', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          credential: credentialResponse.credential,
+          email: decoded.email,
+          fullName: decoded.name,
+          picture: decoded.picture,
+          googleId: decoded.sub
+        }),
+      });
+
+      if (response.ok) {
+        const data = await response.json();
+        localStorage.setItem('token', data.accessToken);
+        localStorage.setItem('user', JSON.stringify({ email: decoded.email, fullName: decoded.name }));
+        toast.success(`Welcome, ${decoded.name}!`);
+        navigate('/dashboard');
+      } else {
+        localStorage.setItem('token', credentialResponse.credential);
+        localStorage.setItem('user', JSON.stringify({ email: decoded.email, fullName: decoded.name }));
+        toast.success(`Welcome, ${decoded.name}!`);
+        navigate('/dashboard');
+      }
+    } catch (error) {
+      toast.error('Google login failed');
+    }
+  };
+
+  const GoogleIcon = () => (
+    <svg width="20" height="20" viewBox="0 0 24 24">
+      <path fill="#4285F4" d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z"/>
+      <path fill="#34A853" d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z"/>
+      <path fill="#FBBC05" d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.07H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.93l2.85-2.22.81-.62z"/>
+      <path fill="#EA4335" d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.07l3.66 2.84c.87-2.6 3.3-4.53 6.16-4.53z"/>
+    </svg>
+  );
+
+  const PasswordlessIcon = () => (
+    <Lock className="w-5 h-5" />
+  );
+
+  // Light mode: white bg, dark text
+  // Dark mode: #0f172a bg, light text
+  const bgColor = theme === 'dark' ? '#0f172a' : '#ffffff';
+  const textColor = theme === 'dark' ? '#ffffff' : '#1e293b';
+  const subtextColor = theme === 'dark' ? '#94a3b8' : '#64748b';
+  const accentColor = '#22b8cf'; // Cyan/teal color from reference
+  const buttonBg = theme === 'dark' ? '#1e3a5f' : '#f1f5f9';
+  const borderColor = theme === 'dark' ? '#334155' : '#e2e8f0';
+
+  return (
+    <div 
+      className="min-h-screen flex flex-col items-center justify-center px-4 transition-colors duration-300"
+      style={{ backgroundColor: bgColor }}
+    >
+      {/* Theme toggle */}
+      <button
+        onClick={toggleTheme}
+        className="absolute top-6 right-6 p-2 rounded-full transition-colors hover:opacity-80"
+        style={{ backgroundColor: buttonBg, color: textColor }}
+      >
+        {theme === 'dark' ? <Sun className="w-5 h-5" /> : <Moon className="w-5 h-5" />}
+      </button>
+
+      <div className="w-full max-w-md">
+        {!showEmailForm ? (
+          /* Landing view - matches reference exactly */
+          <div className="text-center space-y-8">
+            <div>
+              <h1 
+                className="text-4xl font-bold mb-3"
+                style={{ color: textColor }}
+              >
+                Welcome to JIVVON
+              </h1>
+              <p className="text-lg" style={{ color: subtextColor }}>
+                Manage your family's health records with ease.
+              </p>
+            </div>
+
+            {/* Continue with Email - main CTA */}
+            <button
+              onClick={() => setShowEmailForm(true)}
+              className="w-full flex items-center justify-center gap-3 py-4 px-6 rounded-full font-medium text-white transition-all hover:opacity-90"
+              style={{ backgroundColor: accentColor }}
+            >
+              <Mail className="w-5 h-5" />
+              Continue with Email
+            </button>
+
+            {/* Divider */}
+            <div className="flex items-center gap-4">
+              <div className="flex-1 h-px" style={{ backgroundColor: borderColor }} />
+              <span className="text-sm" style={{ color: subtextColor }}>Or continue with</span>
+              <div className="flex-1 h-px" style={{ backgroundColor: borderColor }} />
+            </div>
+
+            {/* Google and Passwordless buttons - side by side */}
+            <div className="flex gap-4">
+              <button
+                onClick={() => {
+                  // Trigger Google login
+                  const googleBtn = document.querySelector('[data-google-btn]');
+                  if (googleBtn) googleBtn.click();
+                }}
+                className="flex-1 flex items-center justify-center gap-2 py-3 px-6 rounded-full font-medium transition-all hover:opacity-80"
+                style={{ 
+                  backgroundColor: buttonBg,
+                  color: textColor,
+                  border: `1px solid ${borderColor}`
+                }}
+              >
+                <GoogleIcon />
+                Google
+              </button>
+              <button
+                className="flex-1 flex items-center justify-center gap-2 py-3 px-6 rounded-full font-medium transition-all hover:opacity-80"
+                style={{ 
+                  backgroundColor: buttonBg,
+                  color: textColor,
+                  border: `1px solid ${borderColor}`
+                }}
+              >
+                <PasswordlessIcon />
+                Passwordless
+              </button>
+            </div>
+
+            {/* Hidden Google Login */}
+            <div className="hidden">
+              <GoogleLogin
+                onSuccess={handleGoogleSuccess}
+                onError={() => toast.error('Google login failed')}
+                data-google-btn
+              />
+            </div>
+
+            {/* Terms */}
+            <p className="text-sm" style={{ color: subtextColor }}>
+              By continuing, you agree to our{' '}
+              <a href="#" className="hover:underline" style={{ color: accentColor }}>
+                Terms of Service
+              </a>{' '}
+              and{' '}
+              <a href="#" className="hover:underline" style={{ color: accentColor }}>
+                Privacy Policy
+              </a>.
+            </p>
+          </div>
+        ) : (
+          /* Email form view */
+          <div className="space-y-6">
+            <button
+              onClick={() => setShowEmailForm(false)}
+              className="flex items-center gap-2 text-sm hover:opacity-80"
+              style={{ color: accentColor }}
+            >
+              <ArrowLeft className="w-4 h-4" />
+              Back
+            </button>
+
+            <div className="text-center">
+              <h1 className="text-3xl font-bold" style={{ color: textColor }}>
+                CareConnect
+              </h1>
+              <p className="mt-2" style={{ color: subtextColor }}>
+                {activeTab === 'login' ? 'Sign in to your account' : 'Create a new account'}
+              </p>
+            </div>
+
+            {/* Tabs */}
+            <div 
+              className="flex rounded-full p-1"
+              style={{ backgroundColor: buttonBg }}
+            >
+              <button
+                onClick={() => setActiveTab('login')}
+                className="flex-1 py-2.5 text-center font-medium rounded-full transition-all"
+                style={{ 
+                  backgroundColor: activeTab === 'login' ? accentColor : 'transparent',
+                  color: activeTab === 'login' ? '#ffffff' : subtextColor
+                }}
+              >
+                Log in
+              </button>
+              <button
+                onClick={() => setActiveTab('signup')}
+                className="flex-1 py-2.5 text-center font-medium rounded-full transition-all"
+                style={{ 
+                  backgroundColor: activeTab === 'signup' ? accentColor : 'transparent',
+                  color: activeTab === 'signup' ? '#ffffff' : subtextColor
+                }}
+              >
+                Sign up
+              </button>
+            </div>
+
+            {/* Form */}
+            <form onSubmit={handleSubmit} className="space-y-4">
+              {activeTab === 'signup' && (
+                <div>
+                  <label className="block text-sm font-medium mb-2" style={{ color: subtextColor }}>
+                    Full Name
+                  </label>
+                  <input
+                    type="text"
+                    name="fullName"
+                    value={formData.fullName}
+                    onChange={handleChange}
+                    required
+                    placeholder="John Doe"
+                    className="w-full px-4 py-3 rounded-xl border focus:outline-none focus:ring-2 transition-all"
+                    style={{ 
+                      backgroundColor: theme === 'dark' ? '#1e293b' : '#ffffff',
+                      borderColor: borderColor,
+                      color: textColor,
+                      '--tw-ring-color': accentColor
+                    }}
+                  />
+                </div>
+              )}
+
+              <div>
+                <label className="block text-sm font-medium mb-2" style={{ color: subtextColor }}>
+                  Email
+                </label>
+                <input
+                  type="email"
+                  name="email"
+                  value={formData.email}
+                  onChange={handleChange}
+                  required
+                  placeholder="you@example.com"
+                  className="w-full px-4 py-3 rounded-xl border focus:outline-none focus:ring-2 transition-all"
+                  style={{ 
+                    backgroundColor: theme === 'dark' ? '#1e293b' : '#ffffff',
+                    borderColor: borderColor,
+                    color: textColor,
+                    '--tw-ring-color': accentColor
+                  }}
+                />
+              </div>
+
+              <div>
+                <label className="block text-sm font-medium mb-2" style={{ color: subtextColor }}>
+                  Password
+                </label>
+                <div className="relative">
+                  <input
+                    type={showPassword ? 'text' : 'password'}
+                    name="password"
+                    value={formData.password}
+                    onChange={handleChange}
+                    required
+                    placeholder="••••••••"
+                    className="w-full px-4 py-3 rounded-xl border focus:outline-none focus:ring-2 transition-all pr-12"
+                    style={{ 
+                      backgroundColor: theme === 'dark' ? '#1e293b' : '#ffffff',
+                      borderColor: borderColor,
+                      color: textColor,
+                      '--tw-ring-color': accentColor
+                    }}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowPassword(!showPassword)}
+                    className="absolute right-4 top-1/2 -translate-y-1/2"
+                    style={{ color: subtextColor }}
+                  >
+                    {showPassword ? <EyeOff className="w-5 h-5" /> : <Eye className="w-5 h-5" />}
+                  </button>
+                </div>
+              </div>
+
+              {activeTab === 'signup' && (
+                <div>
+                  <label className="block text-sm font-medium mb-2" style={{ color: subtextColor }}>
+                    Phone Number
+                  </label>
+                  <input
+                    type="tel"
+                    name="phone"
+                    value={formData.phone}
+                    onChange={handleChange}
+                    placeholder="+1 (555) 000-0000"
+                    className="w-full px-4 py-3 rounded-xl border focus:outline-none focus:ring-2 transition-all"
+                    style={{ 
+                      backgroundColor: theme === 'dark' ? '#1e293b' : '#ffffff',
+                      borderColor: borderColor,
+                      color: textColor,
+                      '--tw-ring-color': accentColor
+                    }}
+                  />
+                </div>
+              )}
+
+              {activeTab === 'login' && (
+                <div className="text-right">
+                  <a href="#" className="text-sm hover:underline" style={{ color: accentColor }}>
+                    Forgot password?
+                  </a>
+                </div>
+              )}
+
+              <button
+                type="submit"
+                disabled={loading}
+                className="w-full py-3 rounded-full font-medium text-white transition-all hover:opacity-90 disabled:opacity-50 flex items-center justify-center gap-2"
+                style={{ backgroundColor: accentColor }}
+              >
+                {loading && <Loader2 className="w-5 h-5 animate-spin" />}
+                {activeTab === 'login' ? 'Sign In' : 'Create Account'}
+              </button>
+            </form>
+
+            {/* Divider */}
+            <div className="flex items-center gap-4">
+              <div className="flex-1 h-px" style={{ backgroundColor: borderColor }} />
+              <span className="text-sm" style={{ color: subtextColor }}>Or</span>
+              <div className="flex-1 h-px" style={{ backgroundColor: borderColor }} />
+            </div>
+
+            {/* Google login button */}
+            <button
+              onClick={() => {
+                const googleBtn = document.querySelector('[data-google-btn]');
+                if (googleBtn) googleBtn.click();
+              }}
+              className="w-full flex items-center justify-center gap-3 py-3 px-6 rounded-full font-medium transition-all hover:opacity-80"
+              style={{ 
+                backgroundColor: buttonBg,
+                color: textColor,
+                border: `1px solid ${borderColor}`
+              }}
+            >
+              <GoogleIcon />
+              Continue with Google
+            </button>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}

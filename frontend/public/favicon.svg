@@ -1,0 +1,8 @@
+<svg viewBox="0 0 100 100" xmlns="http://www.w3.org/2000/svg">
+  <path
+    d="M50,5 C50,5 85,25 85,60 C85,85 70,95 50,95 C50,95 50,50 50,5 C30,35 15,60 15,75 C15,85 25,95 50,95"
+    fill="#1133a2"
+  />
+  <rect fill="white" height="16" rx="1" width="5" x="47.5" y="47" />
+  <rect fill="white" height="5" rx="1" width="16" x="42" y="52.5" />
+</svg>
